@@ -13,11 +13,21 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.Toast;
+import android.widget.SeekBar;
+import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageCapture;
+import androidx.camera.video.Recorder;
+import androidx.camera.video.VideoCapture;
+import androidx.camera.video.Recording;
+import androidx.camera.video.VideoRecordEvent;
+import androidx.camera.video.Quality;
+import androidx.camera.video.QualitySelector;
+import androidx.camera.video.MediaStoreOutputOptions;
+import androidx.camera.video.PendingRecording;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.Preview;
 import androidx.camera.lifecycle.ProcessCameraProvider;
@@ -43,6 +53,14 @@ public class MainActivity extends ComponentActivity {
 
     private PreviewView previewView;
     private ImageCapture imageCapture;
+    private VideoCapture<Recorder> videoCapture;
+    private androidx.camera.core.Camera camera;
+    private SeekBar zoomSlider;
+    private Button videoButton;
+    private TextView zoomLabel;
+    private long recordingStartTime;
+    private Recording activeRecording;
+    private boolean isRecording = false;
     private Uri lastPhotoUri;
 
     private final Segmenter segmenter = Segmentation.getClient(
@@ -60,6 +78,17 @@ public class MainActivity extends ComponentActivity {
             granted -> {
                 if (granted) startCamera();
                 else Toast.makeText(this, "Camera permission required",
+                    Toast.LENGTH_LONG).show();
+            }
+        );
+
+    private final androidx.activity.result.ActivityResultLauncher<String> audioPermission =
+        registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            granted -> {
+                if (granted) startRecording();
+                else Toast.makeText(this,
+                    "Microphone permission required",
                     Toast.LENGTH_LONG).show();
             }
         );
@@ -83,9 +112,50 @@ public class MainActivity extends ComponentActivity {
 
         layout.addView(capture);
 
+        zoomLabel = new TextView(this);
+        zoomLabel.setText("ZOOM: 1.0x");
+        zoomLabel.setTextColor(Color.WHITE);
+        layout.addView(zoomLabel);
+
+        zoomSlider = new SeekBar(this);
+        zoomSlider.setMax(100);
+        layout.addView(zoomSlider);
+
+        videoButton = new Button(this);
+        videoButton.setText("START VIDEO");
+        layout.addView(videoButton);
+
         setContentView(layout);
 
         capture.setOnClickListener(v -> takePhoto());
+        videoButton.setOnClickListener(v -> toggleRecording());
+        zoomSlider.setOnSeekBarChangeListener(
+            new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(
+                    SeekBar seekBar, int progress, boolean fromUser) {
+                    if (camera == null) return;
+
+                    var state = camera.getCameraInfo().getZoomState().getValue();
+                    if (state == null) return;
+
+                    float min = state.getMinZoomRatio();
+                    float max = state.getMaxZoomRatio();
+                    float ratio = min + (max - min) * progress / 100f;
+
+                    camera.getCameraControl().setZoomRatio(ratio);
+                    zoomLabel.setText(String.format(
+                        java.util.Locale.US, "ZOOM: %.1fx", ratio));
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {}
+            }
+        );
+
 
         if (ContextCompat.checkSelfPermission(this,
                 Manifest.permission.CAMERA)
@@ -112,12 +182,20 @@ public class MainActivity extends ComponentActivity {
                         ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .build();
 
+                Recorder recorder = new Recorder.Builder()
+                    .setQualitySelector(
+                        QualitySelector.from(Quality.FHD))
+                    .build();
+
+                videoCapture = VideoCapture.withOutput(recorder);
+
                 provider.unbindAll();
-                provider.bindToLifecycle(
+                camera = provider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
-                    imageCapture
+                    imageCapture,
+                    videoCapture
                 );
 
             } catch (Exception e) {
@@ -126,6 +204,83 @@ public class MainActivity extends ComponentActivity {
                     Toast.LENGTH_LONG).show();
             }
         }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void toggleRecording() {
+        if (isRecording) {
+            stopRecording();
+            return;
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO);
+            return;
+        }
+
+        startRecording();
+    }
+
+
+    private void startRecording() {
+        if (videoCapture == null) {
+            Toast.makeText(this, "Camera not ready", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,
+                "PK_Video_" + System.currentTimeMillis() + ".mp4");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        values.put(MediaStore.Video.Media.RELATIVE_PATH,
+                "Movies/PKCameraPro");
+
+        MediaStoreOutputOptions options =
+                new MediaStoreOutputOptions.Builder(
+                        getContentResolver(),
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                        .setContentValues(values)
+                        .build();
+
+        PendingRecording pending = videoCapture.getOutput()
+                .prepareRecording(this, options)
+                .withAudioEnabled();
+
+        activeRecording = pending.start(
+                ContextCompat.getMainExecutor(this),
+                event -> {
+                    if (event instanceof VideoRecordEvent.Start) {
+                        isRecording = true;
+                        videoButton.setText("STOP VIDEO");
+                        Toast.makeText(this,
+                                "Recording started", Toast.LENGTH_SHORT).show();
+
+                    } else if (event instanceof VideoRecordEvent.Finalize) {
+                        VideoRecordEvent.Finalize result =
+                                (VideoRecordEvent.Finalize) event;
+
+                        isRecording = false;
+                        activeRecording = null;
+                        videoButton.setText("START VIDEO");
+
+                        if (!result.hasError()) {
+                            Toast.makeText(this,
+                                    "Video saved: Movies/PKCameraPro",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this,
+                                    "Recording error: " + result.getError(),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+    }
+
+    private void stopRecording() {
+        if (activeRecording != null) {
+            activeRecording.stop();
+        }
     }
 
     private void takePhoto() {
