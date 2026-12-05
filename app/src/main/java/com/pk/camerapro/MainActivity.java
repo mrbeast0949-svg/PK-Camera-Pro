@@ -192,6 +192,10 @@ public class MainActivity extends ComponentActivity {
 
                 enhanced = applyPortraitBlur(original, mask);
 
+                Bitmap clearPhoto = enhanceBitmap(enhanced);
+                enhanced.recycle();
+                enhanced = clearPhoto;
+
                 Uri savedUri = saveEnhancedPhoto(enhanced);
 
                 runOnUiThread(() ->
@@ -261,13 +265,13 @@ public class MainActivity extends ComponentActivity {
         input.getPixels(pixels, 0, w, 0, 0, w, h);
 
         // Two gentle box-blur passes.
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 1; pass++) {
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
                     int rs = 0, gs = 0, bs = 0, count = 0;
 
-                    for (int dy = -4; dy <= 4; dy++) {
-                        for (int dx = -4; dx <= 4; dx++) {
+                    for (int dy = -2; dy <= 2; dy++) {
+                        for (int dx = -2; dx <= 2; dx++) {
                             int nx = Math.max(0, Math.min(w - 1, x + dx));
                             int ny = Math.max(0, Math.min(h - 1, y + dy));
                             int c = pixels[ny * w + nx];
@@ -303,8 +307,8 @@ public class MainActivity extends ComponentActivity {
         int height = source.getHeight();
 
         // Create a softly blurred background.
-        int smallWidth = Math.max(1, width / 10);
-        int smallHeight = Math.max(1, height / 10);
+        int smallWidth = Math.max(1, width / 5);
+        int smallHeight = Math.max(1, height / 5);
 
         Bitmap small = Bitmap.createScaledBitmap(
             source, smallWidth, smallHeight, true);
@@ -434,8 +438,8 @@ public class MainActivity extends ComponentActivity {
 
         float average = (left + right + top + bottom) / 4f;
 
-        float sharp = center + (center - average) * 0.30f;
-        float contrast = (sharp - 128f) * 1.12f + 131f;
+        float sharp = center + (center - average) * 0.12f;
+        float contrast = (sharp - 128f) * 1.04f + 128f;
 
         return Math.max(0, Math.min(255, Math.round(contrast)));
     }
